@@ -6,6 +6,7 @@ import lombok.NonNull;
 import lombok.Value;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.Comparator;
 
@@ -14,7 +15,7 @@ import java.util.Comparator;
 @EqualsAndHashCode(onlyExplicitlyIncluded = true)
 public class Result implements Comparable<Result> {
 
-    public static final Comparator<Result> COMPARATOR = Comparator.comparing(Result::getTripAdvisorRating)
+    public static final Comparator<Result> COMPARATOR = Comparator.comparing(Result::getTripAdvisorRating, Comparator.nullsFirst(Comparator.naturalOrder()))
             .thenComparing(Result::getPriceCzk)
             .thenComparing(Result::getName);
 
@@ -23,9 +24,13 @@ public class Result implements Comparable<Result> {
     int priceCzk;
     BigDecimal tripAdvisorRating;
     int tripAdvisorReviewCount;
+    LocalDate departureDate;
+    int nights;
     int flightDurationMinutes;
     LocalTime departureTime;
     LocalTime arrivalTime;
+    String meal;
+    String beachDistance;
     String country;
     String county;
     String city;
