@@ -27,7 +27,7 @@ class VacationApplicationTest {
         stubFor(get(anyUrl()).willReturn(aResponse()
                 .withHeader("Content-Type", "application/json")
                 .withBodyFile("fischer.json")));
-        stubFor(get(urlMatching(".*&dd=2025-07-19.*")).willReturn(aResponse()
+        stubFor(get(urlMatching(".*&dd=2025-07-18.*")).willReturn(aResponse()
                 .withHeader("Content-Type", "application/json")
                 .withBodyFile("fischer-with-bello-possible.json")));
 
@@ -37,6 +37,6 @@ class VacationApplicationTest {
         var path = Paths.get(requireNonNull(getClass().getResource("/expected-results.csv")).toURI());
         var expectedContent = readString(path);
         assertThat(content).isEqualTo(expectedContent);
-        verify(90, getRequestedFor(anyUrl()));
+        verify(120, getRequestedFor(anyUrl()));
     }
 }

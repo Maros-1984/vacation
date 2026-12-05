@@ -13,18 +13,29 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 @Slf4j
 @RequiredArgsConstructor
 public class FischerDownloader implements ResultProvider {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
+    // Searching dd..dd+8 with 7 or 8 nights finds tours departing on dd or dd+1.
+    private static final int SEARCH_WINDOW_DAYS = 8;
+    // Fischer sometimes resets the connection in the middle of a large response.
+    private static final int MAX_ATTEMPTS = 3;
     private final Configuration configuration;
 
     static {
@@ -40,39 +51,64 @@ public class FischerDownloader implements ResultProvider {
         return result;
     }
 
+    /**
+     * Searches every departure day between the listing's dd and rd, because Fischer returns only one term per hotel.
+     */
     @SneakyThrows
-    private Collection<Tour> getTours(String firstPage) {
-        var ddIndex = firstPage.indexOf("dd=") + 3;
-        var firstDateString = firstPage.substring(ddIndex, ddIndex + 10);
-        var firstDate = LocalDate.parse(firstDateString);
-        var rdIndex = firstPage.indexOf("rd=") + 3;
-        var endDateStr = firstPage.substring(rdIndex, rdIndex + 10);
-        var endDate = firstDate.plusDays(8);
-        firstPage = firstPage.replace(endDateStr, endDate.toString());
+    private Collection<Tour> getTours(String listing) {
+        var firstDate = LocalDate.parse(getParameter(listing, "dd"));
+        var lastReturnDate = LocalDate.parse(getParameter(listing, "rd"));
 
         List<Tour> result = new ArrayList<>();
-        for (int day = 0; day <= 8; day++) {
-            var oldFirstDate = firstDate;
-            var oldEndDate = endDate;
-            firstDate = firstDate.plusDays(1);
-            endDate = endDate.plusDays(1);
-            firstPage = firstPage.replace(oldFirstDate.toString(), firstDate.toString());
-            firstPage = firstPage.replace(oldEndDate.toString(), endDate.toString());
-
-            var results = getResults(firstPage);
-            result.addAll(results.getTours());
-            var pages = 1 + (results.getToursCount() - 1) / 20;
-            for (int i = 2; i <= pages; i++) {
-                result.addAll(getResults(firstPage + "&pitg=" + i * 20).getTours());
-                log.info("results so far: " + result.size());
+        for (var date = firstDate; !date.plusDays(SEARCH_WINDOW_DAYS).isAfter(lastReturnDate); date = date.plusDays(1)) {
+            var url = listing
+                    .replace("dd=" + firstDate, "dd=" + date)
+                    .replace("rd=" + lastReturnDate, "rd=" + date.plusDays(SEARCH_WINDOW_DAYS));
+            var results = getResults(url);
+            if (results.getToursCount() > results.getTours().size()) {
+                // pitg is the number of tours to return, counted from the first one.
+                results = getResults(url + "&pitg=" + results.getToursCount());
             }
+            result.addAll(results.getTours());
+            log.info("{}: {} tours, results so far: {}", date, results.getTours().size(), result.size());
         }
         return result;
     }
 
-    private static FischerSearchResults getResults(String url) throws IOException {
-        try (var inputStream = URI.create(url).toURL().openStream()) {
-            return OBJECT_MAPPER.readValue(inputStream, FischerSearchResults.class);
+    private static String getParameter(String url, String name) {
+        var matcher = Pattern.compile("[?&]" + name + "=([^&]+)").matcher(url);
+        if (!matcher.find()) {
+            throw new IllegalArgumentException("Listing has no " + name + " parameter: " + url);
+        }
+        return matcher.group(1);
+    }
+
+    private static FischerSearchResults getResults(String url) throws IOException, InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return download(url);
+            } catch (IOException e) {
+                if (attempt == MAX_ATTEMPTS) {
+                    throw e;
+                }
+                log.warn("Download failed ({}), attempt {} of {}.", e.getMessage(), attempt, MAX_ATTEMPTS);
+                Thread.sleep(Duration.ofSeconds(10L * attempt));
+            }
+        }
+    }
+
+    private static FischerSearchResults download(String url) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(url))
+                .header("Accept-Encoding", "gzip")
+                .timeout(Duration.ofMinutes(5))
+                .build();
+        var response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        var gzipped = response.headers().firstValue("Content-Encoding").filter("gzip"::equalsIgnoreCase).isPresent();
+        try (var body = gzipped ? new GZIPInputStream(response.body()) : response.body()) {
+            if (response.statusCode() != 200) {
+                throw new IOException("HTTP " + response.statusCode() + " from " + url);
+            }
+            return OBJECT_MAPPER.readValue(body, FischerSearchResults.class);
         }
     }
 
